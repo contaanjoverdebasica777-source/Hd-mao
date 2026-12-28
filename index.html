@@ -12,19 +12,27 @@
   #mana{bottom:14px;width:200px}
   #barra{height:8px;background:#6fd6ff;border-radius:4px;margin-top:4px}
   #ajuda{position:fixed;right:10px;bottom:14px;max-width:44vw;font-size:12px;text-align:right;text-shadow:0 1px 3px #000}
+  #golpe{position:fixed;top:38%;width:100%;text-align:center;font-size:30px;font-weight:bold;text-shadow:0 0 12px #000;pointer-events:none}
+  #flash{position:fixed;inset:0;opacity:0;pointer-events:none}
+  #esqueleto{position:fixed;right:10px;top:10px;width:30vw;max-width:220px;border:2px solid transparent;transform:scaleX(-1);pointer-events:none}
 </style>
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
+<canvas id="esqueleto"></canvas>
 <div class="p" id="info">Carregando câmera...</div>
 <div class="p" id="mana">Energia<div id="barra"></div></div>
-<div id="ajuda">Esquerda: punho anda, incline para virar, empurre para cima para pular.<br>Direita: aberta lança fogo, punho carrega, só o indicador desenhando um círculo faz escudo.<br>Teclado: setas, espaço, F, E, Q.</div>
+<div id="flash"></div>
+<div id="golpe"></div>
+<div id="ajuda">Esquerda: punho anda, incline para virar, empurre para cima para pular.<br>Direita: aberta lança fogo, punho carrega, só o indicador desenhando um círculo faz escudo.<br>Teclado: setas, espaço, F, E, Q, 1 a 0, Z X C V B.<br>Toque na tela para ligar o som.</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1675466862/camera_utils.js"></script>
 <script>
 const $ = id => document.getElementById(id);
+// direção aleatória (a versão r128 do Three.js não tem randomDirection)
+function direcao() { return new THREE.Vector3(Math.random()-.5, Math.random()-.5, Math.random()-.5).normalize(); }
 const g = {andando:false, giro:0, pulo:false, fogo:false, carregando:false, escudo:false};
 const teclas = {};
 addEventListener('keydown', e => teclas[e.code] = true);
@@ -51,7 +59,8 @@ function peca(geo, cor, x, y, z, pai=cena) {
   const m = new THREE.Mesh(geo, mat(cor));
   m.position.set(x,y,z); pai.add(m); return m;
 }
-peca(new THREE.PlaneGeometry(400,400), 0x3f7a4a, 0,0,0).rotation.x = -Math.PI/2;
+const chao = peca(new THREE.PlaneGeometry(400,400,100,100), 0xffffff, 0,0,0);
+chao.rotation.x = -Math.PI/2;
 const lago = peca(new THREE.CircleGeometry(14,32), 0x2f7fc4, 25,.05,-20);
 lago.rotation.x = -Math.PI/2;
 
@@ -82,6 +91,26 @@ const escudo = new THREE.Mesh(new THREE.SphereGeometry(1.9,20,14),
   new THREE.MeshBasicMaterial({color:0x6fd6ff,transparent:true,opacity:.28}));
 escudo.position.y = 1.3; escudo.visible = false; mago.add(escudo);
 
+// ---------- Sons ----------
+let som = null;
+const ligarSom = () => { som = som || new (window.AudioContext || window.webkitAudioContext)(); som.resume(); };
+addEventListener('pointerdown', ligarSom); addEventListener('keydown', ligarSom);
+function tom(tipo, f1, f2, dur, vol=.2, atraso=0) {
+  if (!som) return;
+  const t = som.currentTime+atraso, o = som.createOscillator(), v = som.createGain();
+  o.type = tipo; o.frequency.setValueAtTime(f1,t); o.frequency.exponentialRampToValueAtTime(f2,t+dur);
+  v.gain.setValueAtTime(vol,t); v.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.connect(v).connect(som.destination); o.start(t); o.stop(t+dur);
+}
+function ruido(dur, freq, vol=.4, atraso=0) {
+  if (!som) return;
+  const t = som.currentTime+atraso, b = som.createBuffer(1, som.sampleRate*dur, som.sampleRate), d = b.getChannelData(0);
+  for (let i=0;i<d.length;i++) d[i] = (Math.random()*2-1)*(1-i/d.length);
+  const o = som.createBufferSource(), f = som.createBiquadFilter(), v = som.createGain();
+  o.buffer = b; f.type = 'lowpass'; f.frequency.value = freq; v.gain.value = vol;
+  o.connect(f).connect(v).connect(som.destination); o.start(t);
+}
+
 // ---------- Gestos ----------
 let yAnt = null, tPulo = 0, rastro = [];
 const dist = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
@@ -105,9 +134,25 @@ function circulo(ponta) {
   rastro = []; return true;
 }
 
+// esqueleto verde colado nas mãos; some quando a mão sai
+const OSSOS = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+function desenharMaos(maos) {
+  const c = $('esqueleto'), w = $('cam').videoWidth || 640, h = $('cam').videoHeight || 480;
+  c.width = w; c.height = h;   // mudar o tamanho também apaga o desenho anterior
+  const x = c.getContext('2d');
+  x.strokeStyle = x.shadowColor = '#22ff55'; x.fillStyle = '#c8ffd4'; x.lineWidth = w/100; x.lineCap = 'round'; x.shadowBlur = w/50;
+  maos.forEach(m => {
+    x.beginPath();
+    OSSOS.forEach(([a,b]) => { x.moveTo(m[a].x*w, m[a].y*h); x.lineTo(m[b].x*w, m[b].y*h); });
+    x.stroke();
+    m.forEach(p => { x.beginPath(); x.arc(p.x*w, p.y*h, w/90, 0, 7); x.fill(); x.stroke(); });
+  });
+}
+
 function onResults(r) {
+  desenharMaos(r.multiHandLandmarks || []);
   g.andando = g.fogo = g.carregando = false; g.giro = 0;
-  let esq = false, texto = [];
+  let esq = false, direita = false, texto = [];
   (r.multiHandLandmarks || []).forEach((m,i) => {
     const d = dedos(m), n = d.filter(Boolean).length;
     if (r.multiHandedness[i].label === 'Right') {      // mão esquerda do jogador
@@ -122,18 +167,27 @@ function onResults(r) {
       texto.push('Esquerda: ' + (g.andando ? 'andando' : 'parado') + (g.giro>0 ? ', virando à direita' : g.giro<0 ? ', virando à esquerda' : ''));
     } else {
       let nome = 'em espera';
-      if (d[0] && n === 1) {
+      const palma = dist(m[0],m[9]);
+      const polegar = dist(m[4],m[5]) > palma*.7 && dist(m[4],m[17]) > dist(m[3],m[17])*1.1;
+      const k = (polegar ? 'P' : '') + d.map(Number).join('');
+      const i2 = FEITICOS.findIndex(f => f.g === k);
+      if (i2 >= 0) {
+        rastro = []; direita = true; nome = FEITICOS[i2].nome;
+        if (pose !== i2) { pose = i2; tPose = performance.now(); }
+        else if (performance.now()-tPose > 350) pedido = i2;
+      } else if (d[0] && n === 1) {
         nome = 'desenhando';
         if (circulo(m[8])) g.escudo = true;
       } else {
         rastro = [];
-        if (n >= 3) { g.fogo = true; nome = 'fogo'; }
+        if (n === 4) { g.fogo = true; nome = 'fogo'; }
         else if (n === 0) { g.carregando = true; nome = 'carregando'; }
       }
       texto.push('Direita: ' + nome);
     }
   });
   if (!esq) yAnt = null;
+  if (!direita) pose = -1;
   $('info').innerHTML = texto.join('<br>') || 'Mostre as duas mãos';
 }
 
@@ -145,6 +199,236 @@ try {
   new Camera($('cam'), {onFrame: () => hands.send({image:$('cam')}), width:640, height:480})
     .start().catch(semCamera);
 } catch (e) { semCamera(); }
+
+// ---------- Feitiços de anime (mão direita) ----------
+// g = dedos [indicador, médio, anelar, mínimo]; P = polegar aberto
+const FEITICOS = [
+  {nome:'Rasengan', g:'1100', custo:20, cor:0x4fc3ff, tipo:'tiro', tam:.9, vel:18, som(){tom('sawtooth',200,900,.6);ruido(.7,2500)}},
+  {nome:'Kamehameha', g:'1110', custo:40, cor:0x8ff0ff, tipo:'raio', som(){tom('sine',150,600,.5,.3);tom('sawtooth',700,200,.9,.25,.45);ruido(.9,1800,.4,.45)}},
+  {nome:'Chidori', g:'1001', custo:25, cor:0xbfe0ff, tipo:'investida', som(){for(let i=0;i<14;i++)tom('square',1500+Math.random()*2500,900,.05,.12,i*.04)}},
+  {nome:'Getsuga Tenshō', g:'0001', custo:25, cor:0x2244ff, tipo:'corte', tam:2, vel:28, som(){ruido(.4,6000,.5);tom('sawtooth',900,80,.5)}},
+  {nome:'Vazio Roxo', g:'0111', custo:45, cor:0xa030ff, tipo:'tiro', tam:2, vel:14, som(){tom('sine',60,40,1.2,.5);tom('sine',300,1200,.8,.2);ruido(1.2,600,.5,.3)}},
+  {nome:'Amaterasu', g:'P0000', custo:30, cor:0x1a0022, tipo:'tiro', tam:1.2, vel:20, som(){ruido(1.1,900,.6);tom('triangle',220,70,.9,.3)}},
+  {nome:'Reigan', g:'P1000', custo:15, cor:0x66ffee, tipo:'tiro', tam:.5, vel:40, som(){tom('square',1200,150,.3)}},
+  {nome:'Respiração da Água', g:'P0001', custo:30, cor:0x2f9bff, tipo:'area', raio:9, anel:true, som(){ruido(.9,1200,.6);tom('sine',500,900,.4);tom('sine',900,300,.5,.2,.35)}},
+  {nome:'EXPLOSÃO!', g:'P1001', custo:45, cor:0xff5a10, tipo:'area', raio:13, frente:14, som(){tom('sine',140,30,1.3,.6);ruido(1.5,800,.9)}},
+  {nome:'Shinra Tensei', g:'P1100', custo:40, cor:0xe8e0ff, tipo:'area', raio:16, som(){tom('sine',800,40,.9,.4);ruido(.8,400,.8,.15)}},
+  {nome:'Dragão das Trevas', g:'0011', custo:40, cor:0x8a2be2, tipo:'dragao', som(){tom('sawtooth',90,45,1.6,.4);tom('sawtooth',300,900,.7,.15);ruido(1.6,900,.6)}},
+  {nome:'Genki Dama', g:'1101', custo:60, cor:0x7fd8ff, tipo:'genki', som(){tom('sine',100,900,1.6,.3);tom('sine',152,1300,1.6,.2)}},
+  {nome:'Meteoros', g:'P0111', custo:55, cor:0xff7a1a, tipo:'meteoros', som(){for(let i=0;i<7;i++){tom('sine',700,60,.5,.2,i*.18);ruido(.5,700,.5,i*.18+.4)}}},
+  {nome:'Expansão de Domínio', g:'P1110', custo:70, cor:0xff2255, tipo:'dominio', som(){tom('sine',55,55,3,.5);tom('triangle',440,110,2.5,.2);ruido(2.5,300,.5)}},
+  {nome:'Portão das Espadas', g:'P0011', custo:45, cor:0xffd24a, tipo:'espadas', som(){for(let i=0;i<12;i++)tom('triangle',2200-i*90,400,.18,.18,i*.06)}},
+];
+let tremor = 0, clarao = 0;
+const luz = new THREE.PointLight(0xffffff, 0, 45); cena.add(luz);
+const tela = document.createElement('canvas'); tela.width = tela.height = 64;
+const c2 = tela.getContext('2d'), grad = c2.createRadialGradient(32,32,0,32,32,32);
+grad.addColorStop(0,'#fff'); grad.addColorStop(.25,'rgba(255,255,255,.8)'); grad.addColorStop(1,'rgba(255,255,255,0)');
+c2.fillStyle = grad; c2.fillRect(0,0,64,64);
+const brilho = new THREE.CanvasTexture(tela);
+function aura(pai, cor, tam) {
+  const a = new THREE.Sprite(new THREE.SpriteMaterial({map:brilho, color:cor, transparent:true, blending:THREE.AdditiveBlending, depthWrite:false}));
+  a.scale.setScalar(tam); pai.add(a); return a;
+}
+function faiscas(x, y, z, cor, n=60, forca=8, vida=.8, tam=.6) {
+  const pos = new Float32Array(n*3), v = [];
+  for (let i=0;i<n;i++) {
+    pos.set([x,y,z], i*3);
+    v.push(direcao().multiplyScalar(forca*(.3+Math.random())));
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos,3));
+  const m = new THREE.Points(geo, new THREE.PointsMaterial({color:cor, size:tam, map:brilho, transparent:true, blending:THREE.AdditiveBlending, depthWrite:false}));
+  m.frustumCulled = false; cena.add(m);
+  efeitos.push({m, vida, upd(dt){
+    for (let i=0;i<n;i++) { v[i].y -= 6*dt; pos[i*3] += v[i].x*dt; pos[i*3+1] += v[i].y*dt; pos[i*3+2] += v[i].z*dt; }
+    geo.attributes.position.needsUpdate = true; m.material.opacity = this.vida/vida;
+  }});
+}
+function impacto(x, z, cor, raio) {
+  queimar(x, z, raio); faiscas(x, 1.5, z, cor, 90, raio*1.4, 1, .9);
+  const anel = new THREE.Mesh(new THREE.RingGeometry(.8,1,48), new THREE.MeshBasicMaterial({color:cor, transparent:true, side:THREE.DoubleSide, blending:THREE.AdditiveBlending, depthWrite:false}));
+  anel.rotation.x = -Math.PI/2; anel.position.set(x,.2,z); cena.add(anel);
+  efeitos.push({m:anel, vida:.7, upd(){ anel.scale.setScalar(1+raio*1.3*(1-this.vida/.7)); anel.material.opacity = this.vida/.7; }});
+  aura(anel, cor, 2.5);
+  luz.color.set(cor); luz.position.set(x,4,z); luz.intensity = 4; tremor = Math.min(.8, raio/14);
+}
+let pose = -1, tPose = 0, pedido = -1, tGolpe = 0, tInvest = 0;
+const efeitos = [];
+function queimar(x, z, raio) {
+  arvores.forEach(a => {
+    if (!a.queima && Math.hypot(a.grupo.position.x-x, a.grupo.position.z-z) < raio) {
+      a.queima = 4; a.copa.material.color.set(0xff7a1a); a.copa.material.emissive.set(0xaa2200);
+    }
+  });
+}
+function lancar(f, fx, fz) {
+  const p = mago.position;
+  const novo = (geo, x, y, z) => {
+    const escuro = f.g === 'P0000';
+    const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({color:f.cor, transparent:true, opacity:.85, side:THREE.DoubleSide,
+      blending:escuro ? THREE.NormalBlending : THREE.AdditiveBlending, depthWrite:false}));
+    m.position.set(x,y,z); cena.add(m); return m;
+  };
+  f.som();
+  faiscas(p.x, p.y+1.5, p.z, f.cor, 50, 6, .6);
+  luz.color.set(f.cor); luz.position.set(p.x+fx*2, p.y+3, p.z+fz*2); luz.intensity = 3; tremor = .25; clarao = .35;
+  $('flash').style.background = '#'+new THREE.Color(f.cor).getHexString();
+  $('golpe').textContent = f.nome; $('golpe').style.color = '#'+new THREE.Color(f.cor || 0).offsetHSL(0,0,.3).getHexString(); tGolpe = 1.2;
+  if (f.tipo === 'tiro' || f.tipo === 'corte') {
+    const geo = f.tipo === 'corte' ? new THREE.TorusGeometry(f.tam,.25,6,20,Math.PI) : new THREE.SphereGeometry(f.tam,16,12);
+    const m = novo(geo, p.x+fx*2, p.y+1.5, p.z+fz*2); m.rotation.y = rumo;
+    const cor = f.g === 'P0000' ? 0x9b30ff : f.cor;
+    aura(m, cor, f.tam*5); aura(m, 0xffffff, f.tam*1.8);
+    efeitos.push({m, vida:1.8, fim(){ impacto(m.position.x, m.position.z, cor, f.tam*3+2); }, upd(dt){
+      faiscas(m.position.x, m.position.y, m.position.z, cor, 5, 2+f.tam, .4);
+      m.rotation.z += 12*dt; m.position.x += fx*f.vel*dt; m.position.z += fz*f.vel*dt;
+      if (f.tipo === 'tiro') m.scale.setScalar(1+Math.random()*.15);
+      queimar(m.position.x, m.position.z, f.tam+1); }});
+  } else if (f.tipo === 'raio') {
+    const m = novo(new THREE.CylinderGeometry(.9,.9,40,16), p.x+fx*21, p.y+1.5, p.z+fz*21);
+    m.rotation.order = 'YXZ'; m.rotation.set(Math.PI/2, rumo, 0);
+    for (let i=2;i<=40;i+=2) queimar(p.x+fx*i, p.z+fz*i, 2);
+    const miolo = m.clone(); miolo.material = new THREE.MeshBasicMaterial({color:0xffffff});
+    miolo.position.set(0,0,0); miolo.rotation.set(0,0,0); miolo.scale.set(.4,1,.4); m.add(miolo);
+    impacto(p.x+fx*40, p.z+fz*40, f.cor, 8);
+    efeitos.push({m, vida:1, upd(){ m.scale.x = m.scale.z = Math.min(1, this.vida*3)*(.9+Math.random()*.5);
+      const d = Math.random()*40; faiscas(p.x+fx*d, p.y+1.5, p.z+fz*d, f.cor, 8, 5, .4); }});
+  } else if (f.tipo === 'investida') {
+    tInvest = .35;
+    const m = novo(new THREE.IcosahedronGeometry(1.5,0), p.x, p.y+1.3, p.z); m.material.wireframe = true;
+    efeitos.push({m, vida:.45, upd(){ m.position.set(p.x+fx, p.y+1.3, p.z+fz);
+      m.rotation.set(Math.random()*6, Math.random()*6, 0); queimar(p.x, p.z, 3);
+      faiscas(p.x, p.y+1, p.z, f.cor, 20, 9, .35); }});
+  } else if (f.tipo === 'dragao') {
+    const x0 = p.x, z0 = p.z;
+    for (let i=0;i<14;i++) {
+      const m = novo(new THREE.SphereGeometry(1.2-i*.07,10,8), x0, 2, z0); aura(m, f.cor, 5-i*.25);
+      let t = -i*.05;
+      efeitos.push({m, vida:2+i*.05, upd(dt){ t += dt; m.visible = t > 0; const d = Math.max(0,t)*22, l = Math.sin(d*.3)*3;
+        m.position.set(x0+fx*d-fz*l, 2.5+Math.sin(d*.45)*1.5, z0+fz*d+fx*l);
+        if (i === 0) { queimar(m.position.x, m.position.z, 3); faiscas(m.position.x, m.position.y, m.position.z, f.cor, 8, 5, .5); } }});
+    }
+  } else if (f.tipo === 'genki') {
+    const x = p.x+fx*16, z = p.z+fz*16, m = novo(new THREE.SphereGeometry(3.5,24,18), p.x, 9, p.z);
+    aura(m, f.cor, 18);
+    efeitos.push({m, vida:2.4, fim(){ impacto(x, z, f.cor, 16); clarao = .6; ruido(1.5,900,.8); }, upd(){
+      const t = 2.4-this.vida, q = Math.max(0, (t-1.4));
+      m.scale.setScalar(Math.min(1, .15+t*.6));
+      m.position.set(p.x+(x-p.x)*q, 9-8*q*q, p.z+(z-p.z)*q);
+      faiscas(m.position.x, m.position.y, m.position.z, f.cor, 6, 7, .35); }});
+  } else if (f.tipo === 'meteoros') {
+    for (let i=0;i<7;i++) {
+      const x = p.x+fx*(10+i*3)+(Math.random()-.5)*14, z = p.z+fz*(10+i*3)+(Math.random()-.5)*14;
+      const m = novo(new THREE.DodecahedronGeometry(1.1), x, 40, z); aura(m, f.cor, 7);
+      const total = .7+i*.18;
+      efeitos.push({m, vida:total, fim(){ impacto(x, z, f.cor, 6); }, upd(){
+        m.visible = this.vida < .7; m.position.y = 1+this.vida*55; m.rotation.x += .3;
+        if (m.visible) faiscas(x, m.position.y, z, 0xffb030, 5, 2, .4); }});
+    }
+  } else if (f.tipo === 'dominio') {
+    const m = novo(new THREE.SphereGeometry(20,32,20), p.x, 0, p.z);
+    m.material.blending = THREE.NormalBlending; m.material.color.set(0x14000c);
+    const grade = new THREE.Mesh(new THREE.IcosahedronGeometry(19.5,2), new THREE.MeshBasicMaterial({color:f.cor, wireframe:true})); m.add(grade);
+    efeitos.push({m, vida:3, fim(){ impacto(p.x, p.z, f.cor, 20); clarao = .6; }, upd(dt){
+      m.position.set(p.x,0,p.z); m.scale.setScalar(Math.min(1, (3-this.vida)*2)); grade.rotation.y += dt;
+      faiscas(p.x+(Math.random()-.5)*24, 1+Math.random()*8, p.z+(Math.random()-.5)*24, f.cor, 14, 10, .25); }});
+  } else if (f.tipo === 'espadas') {
+    for (let i=0;i<12;i++) {
+      const lado = (i-5.5)*1.2, alt = 3+(i%3);
+      const m = novo(new THREE.ConeGeometry(.25,3,4), p.x-fz*lado, alt, p.z+fx*lado);
+      m.rotation.order = 'YXZ'; m.rotation.set(-Math.PI/2, rumo, 0); aura(m, f.cor, 2.5);
+      let t = -.3-i*.06;
+      efeitos.push({m, vida:1.5+i*.06, fim(){ impacto(m.position.x, m.position.z, f.cor, 3); }, upd(dt){ t += dt; if (t < 0) return;
+        m.position.x += fx*35*dt; m.position.z += fz*35*dt; m.position.y = Math.max(1, m.position.y-3*dt);
+        queimar(m.position.x, m.position.z, 1.5); }});
+    }
+  } else {
+    const x = p.x+fx*(f.frente||0), z = p.z+fz*(f.frente||0);
+    const m = novo(f.anel ? new THREE.TorusGeometry(1,.12,8,40) : new THREE.SphereGeometry(1,24,16), x, 1, z);
+    if (f.anel) m.rotation.x = Math.PI/2;
+    aura(m, f.cor, 3);
+    impacto(x, z, f.cor, f.raio);
+    efeitos.push({m, vida:.8, upd(){ m.scale.setScalar(Math.max(.1, f.raio*(1-this.vida/.8))); m.material.opacity = this.vida*.7; }});
+  }
+}
+
+// ---------- Gráficos ----------
+render.setPixelRatio(Math.min(devicePixelRatio, 1.5)); render.setSize(innerWidth, innerHeight);
+render.shadowMap.enabled = true; render.shadowMap.type = THREE.PCFSoftShadowMap;
+render.toneMapping = THREE.ACESFilmicToneMapping; render.toneMappingExposure = 1.25;
+const sorte = (a,b) => a+Math.random()*(b-a);
+// chão com manchas de cor
+{
+  const geo = chao.geometry, n = geo.attributes.position.count, cores = [], c = new THREE.Color();
+  for (let i=0;i<n;i++) {
+    const x = geo.attributes.position.getX(i), y = geo.attributes.position.getY(i);
+    c.setHSL(.33+Math.sin(x*.07)*.04, .45, .27+Math.sin(x*.13+y*.09)*.05+sorte(-.025,.025));
+    cores.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(cores,3)); chao.material.vertexColors = true;
+}
+cena.traverse(o => { if (o.isMesh && o !== chao && o !== escudo && o !== lago) o.castShadow = true; });
+chao.receiveShadow = true;
+sol.castShadow = true; sol.intensity = 1; sol.shadow.mapSize.set(1024,1024); sol.shadow.bias = -.001;
+Object.assign(sol.shadow.camera, {left:-30, right:30, top:30, bottom:-30, far:100}); cena.add(sol.target);
+// copas em camadas (queimam junto, pois usam o mesmo material)
+arvores.forEach(a => {
+  a.copa.material.color.setHSL(sorte(.33,.45), .55, sorte(.2,.3));
+  [[1.4,1.2],[.95,2.3]].forEach(([r,y]) => {
+    const m = new THREE.Mesh(new THREE.ConeGeometry(r,2.2,7), a.copa.material);
+    m.position.y = y; m.castShadow = true; a.copa.add(m);
+  });
+  a.grupo.scale.setScalar(sorte(.8,1.4));
+});
+// grama
+const grama = new THREE.InstancedMesh(new THREE.ConeGeometry(.08,.6,3), mat(0x6fbf5a), 3500), molde = new THREE.Object3D();
+for (let i=0;i<3500;i++) {
+  molde.position.set(sorte(-60,60), .25, sorte(-60,60)); molde.scale.setScalar(sorte(.6,1.5));
+  molde.rotation.set(sorte(-.3,.3), 0, sorte(-.3,.3)); molde.updateMatrix(); grama.setMatrixAt(i, molde.matrix);
+}
+cena.add(grama);
+// céu, estrelas e lua
+const ceu = new THREE.Group(); cena.add(ceu);
+{
+  const geo = new THREE.SphereGeometry(220,32,20), cores = [], c = new THREE.Color();
+  for (let i=0;i<geo.attributes.position.count;i++) {
+    const h = Math.max(0, geo.attributes.position.getY(i)/220);
+    c.set(0x8a5a9e).lerp(new THREE.Color(0x0b0a2a), Math.min(1, h*2.2)); cores.push(c.r, c.g, c.b);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(cores,3));
+  ceu.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({vertexColors:true, side:THREE.BackSide, fog:false})));
+  const p = [];
+  for (let i=0;i<600;i++) { const v = direcao().multiplyScalar(210); p.push(v.x, Math.abs(v.y)+10, v.z); }
+  const e = new THREE.BufferGeometry(); e.setAttribute('position', new THREE.Float32BufferAttribute(p,3));
+  ceu.add(new THREE.Points(e, new THREE.PointsMaterial({color:0xffffff, size:1.2, fog:false})));
+  const lua = aura(ceu, 0xfff1c8, 40); lua.position.set(60,70,-180); lua.material.fog = false;
+}
+cena.fog.color.set(0x5a427c); cena.fog.near = 35; cena.fog.far = 140;
+// lago brilhante
+lago.material = new THREE.MeshPhongMaterial({color:0x2f8fe0, emissive:0x0a2a55, shininess:120, specular:0xffffff});
+const ondas = [0,1,2].map(() => {
+  const m = new THREE.Mesh(new THREE.RingGeometry(.96,1,48), new THREE.MeshBasicMaterial({color:0xaee6ff, transparent:true}));
+  m.rotation.x = -Math.PI/2; m.position.set(25,.1,-20); cena.add(m); return m;
+});
+// mago: capa, olhos, aba do chapéu e brilho no cajado
+const capa = peca(new THREE.ConeGeometry(.85,1.7,12,1,true,-1.2,2.4), 0xb02a55, 0,.95,.12, mago);
+capa.material.side = THREE.DoubleSide; capa.castShadow = true;
+peca(new THREE.CylinderGeometry(.75,.75,.07,16), 0x4a2a90, 0,2.25,0, mago);
+peca(new THREE.TorusGeometry(.42,.06,6,16), 0xffd24a, 0,2.33,0, mago).rotation.x = Math.PI/2;
+[-.13,.13].forEach(x => peca(new THREE.SphereGeometry(.05,6,6), 0x1a1030, x,2.05,-.33, mago));
+aura(orbe, 0x6fd6ff, 1.4);
+// vaga-lumes
+const vaga = [];
+for (let i=0;i<50;i++) { const a = aura(cena, 0xd8ff7a, .35); a.userData = {x:sorte(-25,25), z:sorte(-25,25), f:sorte(0,9)}; vaga.push(a); }
+function animarMundo(t) {
+  const p = mago.position;
+  ceu.position.set(p.x, 0, p.z);
+  sol.position.set(p.x+15, 30, p.z+10); sol.target.position.set(p.x, 0, p.z);
+  ondas.forEach((o,i) => { const k = (t/4000+i/3)%1; o.scale.setScalar(1+k*12); o.material.opacity = (1-k)*.6; });
+  vaga.forEach(v => { const u = v.userData;
+    v.position.set(u.x+Math.sin(t/1500+u.f)*2, 1.2+Math.sin(t/700+u.f), u.z+Math.cos(t/1800+u.f)*2); });
+  capa.rotation.x = .08+Math.sin(t/200)*.05;
+}
 
 // ---------- Jogo ----------
 let rumo = 0, vy = 0, mana = 100, recarga = 0, tEscudo = 0, antes = performance.now();
@@ -165,13 +449,31 @@ function loop(agora) {
   mana = Math.min(100, mana + (g.carregando || teclas.KeyE ? 35 : 4)*dt);
   if ((g.fogo || teclas.KeyF) && recarga <= 0 && mana >= 10) {
     const b = peca(new THREE.SphereGeometry(.4,10,8), 0x000000, mago.position.x+fx, mago.position.y+1.5, mago.position.z+fz);
-    b.material.emissive.set(0xff6a1f);
+    b.material.emissive.set(0xff6a1f); aura(b, 0xff6a1f, 2.6);
     bolas.push({m:b, vx:fx*25, vz:fz*25, vida:2});
     mana -= 10; recarga = .6;
   }
   if ((g.escudo || teclas.KeyQ) && tEscudo <= 0 && mana >= 20) { tEscudo = 4; mana -= 20; }
   g.escudo = false;
   escudo.visible = tEscudo > 0;
+
+  const atalhos = ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Digit9','Digit0','KeyZ','KeyX','KeyC','KeyV','KeyB'];
+  atalhos.forEach((t,i) => { if (teclas[t]) pedido = i; });
+  if (pedido >= 0 && recarga <= 0 && mana >= FEITICOS[pedido].custo) {
+    mana -= FEITICOS[pedido].custo; recarga = 1.2; lancar(FEITICOS[pedido], fx, fz);
+  }
+  pedido = -1;
+  if (tInvest > 0) { tInvest -= dt; mago.position.x += fx*35*dt; mago.position.z += fz*35*dt; }
+  if ((tGolpe -= dt) <= 0) $('golpe').textContent = '';
+  for (let i=efeitos.length-1;i>=0;i--) {
+    const e = efeitos[i]; e.vida -= dt; e.upd(dt);
+    if (e.vida <= 0) {
+      if (e.fim) e.fim();
+      cena.remove(e.m);
+      e.m.traverse(o => { if (o.material) o.material.dispose(); if (!o.isSprite && o.geometry) o.geometry.dispose(); });
+      efeitos.splice(i,1);
+    }
+  }
 
   for (let i=bolas.length-1;i>=0;i--) {
     const b = bolas[i];
@@ -192,6 +494,10 @@ function loop(agora) {
 
   camera3.position.set(mago.position.x-fx*8, mago.position.y+5, mago.position.z-fz*8);
   camera3.lookAt(mago.position.x, mago.position.y+1.5, mago.position.z);
+  tremor = Math.max(0, tremor-dt*1.2); clarao = Math.max(0, clarao-dt*1.5); luz.intensity = Math.max(0, luz.intensity-dt*5);
+  camera3.position.x += (Math.random()-.5)*tremor; camera3.position.y += (Math.random()-.5)*tremor;
+  $('flash').style.opacity = clarao*.7;
+  animarMundo(agora);
   render.render(cena, camera3);
   requestAnimationFrame(loop);
 }
